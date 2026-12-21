@@ -24,12 +24,12 @@ OPENROUTER_APP_TITLE = os.getenv("OPENROUTER_APP_TITLE", "disroot").strip()
 MAILEROO_API_URL = "https://smtp.maileroo.com/api/v2/emails"
 
 DIRECT_TRANSLATE_LIMIT = 6000
-CHUNK_TARGET = 12000
+CHUNK_TARGET = 15000
 TRANSLATION_RETRIES = 5
 CHUNK_PAUSE_SECONDS = 15
 
 TITLE_MAX_TOKENS = 512
-BODY_MAX_TOKENS = 16000
+BODY_MAX_TOKENS = 30000
 
 # 用于判断翻译是否明显被截断
 TRANSLATION_MIN_RATIO = 0.45
@@ -521,6 +521,7 @@ def call_openrouter(messages: list[dict], max_tokens: int = 4096) -> str:
         "model": OPENROUTER_MODEL,
         "messages": messages,
         "max_tokens": max_tokens,
+        "reasoning": {"enabled": False},
         "stream": False,
     }
     last_error = None
