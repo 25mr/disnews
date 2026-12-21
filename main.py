@@ -9,9 +9,8 @@ import time
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from html import escape as html_escape
-from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin
 
 import requests
 from bs4 import BeautifulSoup, NavigableString, Tag
@@ -707,247 +706,150 @@ def translate_html_to_zh(html_fragment: str, chunk_target: int = CHUNK_TARGET) -
     return "\n".join(translated_chunks).strip()
 
 
-def _safe_url(value: str | None) -> str:
-    if not value:
-        return ""
-    candidate = str(value).strip()
-    if not candidate or any(ord(char) < 32 for char in candidate):
-        return ""
-    try:
-        parsed = urlsplit(candidate)
-    except ValueError:
-        return ""
-    scheme = parsed.scheme.lower()
-    if scheme not in {"http", "https", "mailto"}:
-        return ""
-    if scheme in {"http", "https"} and not parsed.netloc:
-        return ""
-    if scheme == "mailto" and not parsed.path:
-        return ""
-    return candidate
+def style_email_fragment(fragment_html: str, text_color: str) -> str:
+    soup = BeautifulSoup(fragment_html, "lxml")
+    root = soup.body if soup.body else soup
 
+    # 二次清洗图片，防止翻译后又带回尺寸信息
+    for img in root.find_all("img"):
+        sanitize_img_tag(img, BASE_URL)
 
-_FRAGMENT_STYLES = {
-    "p": "margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.7;color:{color};",
-    "strong": "font-weight:700;",
-    "b": "font-weight:700;",
-    "em": "font-style:italic;",
-    "i": "font-style:italic;",
-    "ul": "margin:0 0 14px;padding-left:22px;color:{color};",
-    "ol": "margin:0 0 14px;padding-left:22px;color:{color};",
-    "li": "margin:0 0 6px;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.65;color:{color};",
-    "blockquote": "margin:14px 0;padding:10px 0 10px 15px;border-left:3px solid #A9B5A5;font-family:Georgia,serif;font-size:15px;line-height:1.65;color:#4B584C;",
-    "h2": "margin:18px 0 10px;font-family:Georgia,serif;font-size:19px;line-height:1.4;color:#182018;",
-    "h3": "margin:16px 0 9px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#263126;",
-    "code": "font-family:Courier New,monospace;font-size:12px;background:#F0F2EC;padding:1px 3px;",
-}
-_DROP_WITH_CONTENT = {"script", "style", "iframe", "object", "embed", "svg", "math", "form", "video", "audio"}
-_DROP_VOID = {"img", "input", "link", "meta", "source", "track", "canvas"}
+    for a in root.find_all("a"):
+        a["style"] = append_style(
+            a.get("style"),
+            "color:#2563EB;text-decoration:underline;word-break:break-word;",
+        )
 
+    # 给可能包含图片的容器加上防溢出
+    for tag in root.find_all(["figure", "figcaption", "div"]):
+        tag["style"] = append_style(
+            tag.get("style"),
+            "max-width:100% !important;overflow:hidden;",
+        )
 
-class _EmailFragmentParser(HTMLParser):
-    """Allowlist renderer: no executable markup, attributes or remote images survive."""
+    for tag_name in ["p", "ul", "ol", "blockquote", "pre", "table", "figure", "figcaption"]:
+        for tag in root.find_all(tag_name):
+            if tag_name in {"ul", "ol"}:
+                extra = "margin:0 0 12px 20px;padding:0;"
+            elif tag_name == "blockquote":
+                extra = "margin:0 0 12px;padding:12px 16px;border-left:4px solid #CBD5E1;background:#F8FAFC;"
+            elif tag_name == "pre":
+                extra = "margin:0 0 12px;padding:12px;background:#F3F4F6;border-radius:8px;white-space:pre-wrap;word-break:break-word;overflow-x:auto;"
+            elif tag_name == "table":
+                extra = "width:100%;border-collapse:collapse;margin:0 0 12px;"
+            elif tag_name in {"figure", "figcaption"}:
+                extra = "margin:0 0 12px;max-width:100%;overflow:hidden;"
+            else:
+                extra = "margin:0 0 12px;"
 
-    def __init__(self, color: str):
-        super().__init__(convert_charrefs=True)
-        self.color = color
-        self.parts: list[str] = []
-        self.open_tags: list[str] = []
-        self.drop_depth = 0
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        tag = tag.lower()
-        if self.drop_depth:
-            if tag in _DROP_WITH_CONTENT:
-                self.drop_depth += 1
-            return
-        if tag in _DROP_WITH_CONTENT:
-            self.drop_depth = 1
-            return
-        if tag in _DROP_VOID:
-            return
-        if tag == "br":
-            self.parts.append("<br>")
-            return
-        if tag not in _FRAGMENT_STYLES and tag != "a":
-            return
-        if tag == "a":
-            href = _safe_url(dict(attrs).get("href"))
-            if not href:
-                return
-            self.parts.append(
-                '<a href="' + html_escape(href, quote=True) + '" '
-                'style="color:#175CD3;text-decoration:underline;word-break:break-word;overflow-wrap:anywhere;">'
+            tag["style"] = append_style(
+                tag.get("style"),
+                f"font-size:14px !important;line-height:1.6 !important;color:{text_color};{extra}",
             )
-        else:
-            style = _FRAGMENT_STYLES[tag].format(color=self.color)
-            self.parts.append(f'<{tag} style="{style}">')
-        self.open_tags.append(tag)
 
-    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        self.handle_starttag(tag, attrs)
-        if tag.lower() != "br":
-            self.handle_endtag(tag)
+    for tag in root.find_all(["h1", "h2", "h3", "h4", "h5", "h6"]):
+        tag["style"] = append_style(
+            tag.get("style"),
+            f"margin:0 0 12px;line-height:1.3 !important;color:{text_color};",
+        )
 
-    def handle_endtag(self, tag: str) -> None:
-        tag = tag.lower()
-        if self.drop_depth:
-            if tag in _DROP_WITH_CONTENT:
-                self.drop_depth -= 1
-            return
-        if tag not in self.open_tags:
-            return
-        while self.open_tags:
-            open_tag = self.open_tags.pop()
-            self.parts.append(f"</{open_tag}>")
-            if open_tag == tag:
-                break
+    for tag in root.find_all(["td", "th"]):
+        tag["style"] = append_style(
+            tag.get("style"),
+            f"font-size:14px !important;line-height:1.6 !important;color:{text_color};padding:8px;border:1px solid #E5E7EB;",
+        )
 
-    def handle_data(self, data: str) -> None:
-        if not self.drop_depth:
-            self.parts.append(html_escape(data, quote=False))
-
-    def rendered(self) -> str:
-        self.close()
-        while self.open_tags:
-            self.parts.append(f"</{self.open_tags.pop()}>")
-        return "".join(self.parts).strip()
+    return "".join(str(x) for x in root.contents).strip()
 
 
-def style_email_fragment(body_html: str, color: str) -> str:
-    safe_color = color if re.fullmatch(r"#[0-9A-Fa-f]{6}", color or "") else "#273128"
-    parser = _EmailFragmentParser(safe_color)
-    parser.feed(body_html or "")
-    return parser.rendered()
-
-
-class _PlainTextParser(HTMLParser):
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.parts: list[str] = []
-        self.drop_depth = 0
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        tag = tag.lower()
-        if self.drop_depth:
-            if tag in _DROP_WITH_CONTENT:
-                self.drop_depth += 1
-            return
-        if tag in _DROP_WITH_CONTENT:
-            self.drop_depth = 1
-            return
-        if tag == "br":
-            self.parts.append("\n")
-        elif tag == "li":
-            self.parts.append("\n- ")
-        elif tag in {"p", "div", "section", "article", "h1", "h2", "h3", "blockquote"}:
-            self.parts.append("\n")
-
-    def handle_endtag(self, tag: str) -> None:
-        tag = tag.lower()
-        if self.drop_depth:
-            if tag in _DROP_WITH_CONTENT:
-                self.drop_depth -= 1
-            return
-        if tag in {"p", "div", "section", "article", "h1", "h2", "h3", "blockquote", "li"}:
-            self.parts.append("\n")
-
-    def handle_data(self, data: str) -> None:
-        if not self.drop_depth:
-            self.parts.append(data)
-
-
-def text_from_html(value: str) -> str:
-    parser = _PlainTextParser()
-    parser.feed(value or "")
-    parser.close()
-    text = "".join(parser.parts)
-    text = re.sub(r"[ \t\r\f\v]+", " ", text)
-    text = re.sub(r" *\n *", "\n", text)
-    return re.sub(r"\n{3,}", "\n\n", text).strip()
+def text_from_html(fragment_html: str) -> str:
+    soup = BeautifulSoup(fragment_html, "lxml")
+    text = soup.get_text("\n", strip=True)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
 
 
 def build_section_html(label: str, title: str, url: str, published_date: str, body_html: str, color: str) -> str:
-    safe_label = html_escape(label or "")
-    safe_title = html_escape(title or "")
-    safe_date = html_escape(published_date or "Unknown")
-    safe_href = _safe_url(url)
-    if safe_href:
-        source = (
-            '<a href="' + html_escape(safe_href, quote=True) + '" '
-            'style="color:#175CD3;text-decoration:underline;word-break:break-word;overflow-wrap:anywhere;">'
-            + html_escape(url or "") + "</a>"
-        )
-    else:
-        source = '<span style="color:#667085;">No valid source URL supplied</span>'
-    styled_body = style_email_fragment(body_html or "", color)
+    safe_title = html_escape(title)
+    safe_url = html_escape(url)
+    safe_date = html_escape(published_date or "")
+    styled_body = style_email_fragment(body_html, color)
+
     return f"""
-    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;margin:0 0 22px;">
-      <tr><td style="padding:0 0 9px;font-family:Courier New,monospace;font-size:10px;line-height:15px;font-weight:700;letter-spacing:1.2px;color:#3D4940;">{safe_label}</td></tr>
-      <tr><td style="background:#FFFFFF;border:1px solid #D8DDD5;padding:22px 20px;">
-        <div style="width:30px;height:3px;background:{DISNEWS_ACCENT};font-size:0;line-height:0;margin:0 0 17px;">&nbsp;</div>
-        <div style="font-family:Georgia,Times New Roman,serif;font-size:22px;line-height:30px;font-weight:700;color:#121813;word-break:break-word;overflow-wrap:anywhere;">{safe_title}</div>
-        <div style="padding:13px 0 15px;font-family:Courier New,monospace;font-size:10px;line-height:17px;color:#66736A;">PUBLISHED / {safe_date}</div>
-        <div style="padding:0 0 17px;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:19px;word-break:break-word;overflow-wrap:anywhere;">SOURCE / {source}</div>
-        <div style="border-top:1px solid #E5E9E2;padding-top:17px;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.7;color:#273128;word-break:break-word;overflow-wrap:anywhere;">{styled_body}</div>
-      </td></tr>
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;margin:0 0 20px;">
+      <tr>
+        <td style="padding:0 0 8px;">
+          <div style="font-size:16px !important;line-height:1.4 !important;font-weight:700;color:{color};">{label}</div>
+        </td>
+      </tr>
+      <tr>
+        <td style="background:#FFFFFF;border:1px solid #E5E7EB;border-radius:16px;padding:18px;overflow:hidden;">
+          <div style="font-size:14px !important;line-height:1.6 !important;color:{color};word-break:break-word;overflow-wrap:anywhere;max-width:100%;overflow:hidden;">
+            <p style="margin:0 0 10px;"><strong>{safe_title}</strong></p>
+            <p style="margin:0 0 10px;">🔗 <a href="{safe_url}" style="color:#2563EB;text-decoration:underline;word-break:break-word;">{safe_url}</a></p>
+            <p style="margin:0 0 14px;">📅 {safe_date}</p>
+            <div style="font-size:14px !important;line-height:1.6 !important;color:{color};word-break:break-word;overflow-wrap:anywhere;max-width:100%;overflow:hidden;">
+              {styled_body}
+            </div>
+          </div>
+        </td>
+      </tr>
     </table>
     """.strip()
 
 
 def build_no_article_section() -> str:
-    return f"""
-    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;margin:0 0 22px;">
-      <tr><td style="background:#FFFFFF;border:1px solid #D8DDD5;padding:30px 22px;text-align:center;">
-        <div style="font-family:Courier New,monospace;font-size:10px;line-height:15px;letter-spacing:1.5px;color:#66736A;">NO ARTICLES TODAY</div>
-        <div style="padding:12px 0 4px;font-family:Georgia,Times New Roman,serif;font-size:25px;line-height:33px;color:#121813;">The network is quiet.</div>
-        <div style="width:34px;height:3px;background:{DISNEWS_ACCENT};margin:16px auto 0;font-size:0;line-height:0;">&nbsp;</div>
-      </td></tr>
+    return """
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;margin:0 0 20px;">
+      <tr>
+        <td style="background:#FFFFFF;border:1px solid #E5E7EB;border-radius:16px;padding:18px;">
+          <div style="font-size:14px !important;line-height:1.6 !important;color:#111827;">
+            💤 No articles today.
+          </div>
+        </td>
+      </tr>
     </table>
     """.strip()
 
 
-DISNEWS_BRAND = "DisNews"
-DISNEWS_ACCENT = "#D7FF72"
+def build_email_plain(subject_date: str, article: dict | None, translated_title: str | None, translated_body_html: str | None) -> str:
+    if not article:
+        return f"""🐾 DisNews - {subject_date}
 
+💤 No articles today.
 
-def build_email_header(subject_date: str) -> str:
-    safe_date = html_escape(subject_date or "")
-    safe_brand = html_escape(DISNEWS_BRAND)
-    return f"""
-    <tr><td style="background-color:#101512;">
-      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;">
-        <tr>
-          <td style="padding:13px 24px;border-bottom:1px solid #303A33;font-family:Courier New,monospace;font-size:10px;line-height:16px;letter-spacing:1.5px;color:{DISNEWS_ACCENT};">OPEN DISPATCH</td>
-          <td align="right" style="padding:13px 24px;border-bottom:1px solid #303A33;font-family:Courier New,monospace;font-size:10px;line-height:16px;color:#AAB5AC;">{safe_date}</td>
-        </tr>
-      </table>
-      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;">
-        <tr>
-          <td style="padding:26px 24px 20px;font-family:Arial,Helvetica,sans-serif;font-size:35px;line-height:38px;font-weight:800;letter-spacing:-1.8px;color:#FFFFFF;">{safe_brand}<span style="color:{DISNEWS_ACCENT};">/</span></td>
-          <td align="right" style="padding:26px 24px 20px;font-family:Courier New,monospace;font-size:9px;line-height:15px;letter-spacing:1px;color:{DISNEWS_ACCENT};">MANY NODES</td>
-        </tr>
-      </table>
-      <div style="padding:0 24px 24px;font-family:Georgia,Times New Roman,serif;font-size:21px;line-height:29px;color:#F1F4ED;">Free to read. Private by default.<br><span style="color:{DISNEWS_ACCENT};">No center required.</span></div>
-      <div style="padding:0 24px 20px;font-family:Courier New,monospace;font-size:9px;line-height:15px;letter-spacing:1px;color:#AAB5AC;">FREEDOM / PRIVACY / FEDERATION / DECENTRALIZATION</div>
-      <div style="padding:11px 24px;border-top:1px solid #303A33;font-family:Courier New,monospace;font-size:9px;line-height:14px;color:#89958C;">{safe_node}</div>
-    </td></tr>
-    """.strip()
+Updated at {bj_now().strftime("%Y-%m-%d %H:%M")} UTC+8
+"""
 
+    english_text = text_from_html(article["content_html"])
+    lines = [
+        f"🐾 DisNews - {subject_date}",
+        "",
+        "📖 ENGLISH",
+        f"Title: {article['title']}",
+        f"URL: {article['url']}",
+        f"📅 {article['published_date']}",
+        "",
+        english_text,
+    ]
 
-def build_email_footer(updated_at: str) -> str:
-    safe_date = html_escape(updated_at or "")
-    safe_brand = html_escape(DISNEWS_BRAND)
-    unsubscribe = ""
-    return f"""
-    <tr><td style="background-color:#101512;border-top:4px solid {DISNEWS_ACCENT};">
-      <div style="padding:23px 24px 20px;font-family:Arial,Helvetica,sans-serif;font-size:20px;line-height:26px;font-weight:800;color:#FFFFFF;">{safe_brand}<span style="color:{DISNEWS_ACCENT};">/</span></div>
-      <div style="padding:0 24px 23px;font-family:Georgia,Times New Roman,serif;font-size:20px;line-height:28px;color:#E5EAE3;"><span style="color:{DISNEWS_ACCENT};">No single point of control.</span></div>
+    if translated_body_html:
+        zh_text = text_from_html(translated_body_html)
+        lines.extend([
+            "",
+            "🤖 中文翻译",
+            f"标题：{translated_title or article['title']}",
+            f"链接：{article['url']}",
+            f"📅 {article['published_date']}",
+            "",
+            zh_text,
+        ])
 
-
-      <div style="margin:0 24px;border-top:1px solid #303A33;padding:16px 0 6px;font-family:Courier New,monospace;font-size:9px;line-height:16px;color:#89958C;">{safe_node}<br>UPDATED / {safe_date} UTC+8</div>
-    </td></tr>
-    """.strip()
+    lines.extend([
+        "",
+        f"Updated at {bj_now().strftime('%Y-%m-%d %H:%M')} UTC+8",
+    ])
+    return "\n".join(lines).strip() + "\n"
 
 
 def build_email_html(subject_date: str, article: dict | None, translated_title: str | None, translated_body_html: str | None) -> str:
@@ -955,59 +857,85 @@ def build_email_html(subject_date: str, article: dict | None, translated_title: 
     if not article:
         content_block = build_no_article_section()
     else:
-        content_block = build_section_html(
-            "01 / ENGLISH SOURCE", article["title"], article["url"],
-            article["published_date"], article["content_html"], "#273128"
+        english_section = build_section_html(
+            "📖 ENGLISH",
+            article["title"],
+            article["url"],
+            article["published_date"],
+            article["content_html"],
+            "#111827",
         )
         if translated_body_html:
-            content_block += build_section_html(
-                "02 / 中文翻译", translated_title or article["title"], article["url"],
-                article["published_date"], translated_body_html, "#273128"
-            )
-    return f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>{html_escape(DISNEWS_BRAND)} / {html_escape(subject_date)}</title></head>
-<body style="Margin:0;padding:0;background-color:#EEF0EA;-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%;">
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;background-color:#EEF0EA;width:100%;"><tr><td align="center">
-    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;max-width:680px;width:100%;margin:0 auto;background-color:#F8F9F5;">
-      {build_email_header(subject_date)}
-      <tr><td style="padding:24px 20px 4px;">{content_block}</td></tr>
-      {build_email_footer(updated_at)}
-    </table>
-  </td></tr></table>
-</body></html>"""
-
-
-def build_email_plain(subject_date: str, article: dict | None, translated_title: str | None, translated_body_html: str | None) -> str:
-    updated_at = bj_now().strftime("%Y-%m-%d %H:%M")
-    lines = [
-        f"{DISNEWS_BRAND.upper()} / OPEN DISPATCH",
-        f"EDITION / {subject_date}",
-        "FREEDOM / PRIVACY / FEDERATION / DECENTRALIZATION",
-        "=" * 56,
-        "",
-    ]
-    if not article:
-        lines.extend(["NO ARTICLES TODAY", "The network is quiet."])
-    else:
-        lines.extend([
-            "01 / ENGLISH SOURCE", article["title"],
-            f"PUBLISHED / {article['published_date']}",
-            f"SOURCE / {article['url']}", "",
-            text_from_html(article["content_html"]),
-        ])
-        if translated_body_html:
-            lines.extend([
-                "", "-" * 56, "02 / 中文翻译",
+            chinese_section = build_section_html(
+                "🤖 中文翻译",
                 translated_title or article["title"],
-                f"发布日期 / {article['published_date']}",
-                f"原文 / {article['url']}", "",
-                text_from_html(translated_body_html),
-            ])
+                article["url"],
+                article["published_date"],
+                translated_body_html,
+                "#374151",
+            )
+            content_block = english_section + chinese_section
+        else:
+            content_block = english_section
 
-
-    lines.extend(["", f"UPDATED / {updated_at} UTC+8"])
-
-    return "\n".join(lines).strip() + "\n"
+    return f"""<!doctype html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+<head>
+  <meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="x-apple-disable-message-reformatting">
+  <title>DisNews/ - {subject_date}</title>
+  <style>
+    html, body { margin: 0 !important; padding: 0 !important; height: 100% !important; width: 100% !important; }
+    * { -ms-text-size-adjust: 100%; -webkit-text-size-adjust: 100%; }
+    table, td { mso-table-lspace: 0pt !important; mso-table-rspace: 0pt !important; border-collapse: collapse !important; }
+    img { -ms-interpolation-mode: bicubic; border: 0; height: auto; line-height: 100%; outline: none; text-decoration: none; }
+    a { text-decoration: none; }
+    @media only screen and (max-width: 640px) {
+      .email-container { width: 100% !important; max-width: 100% !important; }
+      .header-pad { padding: 28px 24px 24px 24px !important; }
+      .content-pad { padding: 24px !important; }
+      .footer-pad { padding: 20px 24px !important; }
+    }
+  </style>
+</head>
+<body style="Margin:0;padding:0;background-color:#EEF2F3;-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#EEF2F3" style="border-collapse:collapse;background-color:#EEF2F3;width:100%;">
+    <tr>
+      <td align="center" style="padding:24px 12px 32px 12px;margin:0;">
+        <!-- Hidden preheader -->
+        <div style="display:none;font-size:1px;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;mso-hide:all;">DisNews/ - No center required. No single point of control.</div>
+        <table role="presentation" class="email-container" width="640" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;max-width:640px;width:100%;margin:0 auto;background-color:#FFFFFF;border:1px solid #D9E2E6;">
+          <!-- Header -->
+          <tr>
+            <td class="header-pad" bgcolor="#0C1B33" style="background-color:#0C1B33;background:linear-gradient(120deg,#0C1B33 0%,#0B3B4D 55%,#0F766E 100%);padding:34px 32px 30px 32px;text-align:left;">
+              <div style="width:56px;height:4px;background-color:#5EEAD4;font-size:0;line-height:0;">&nbsp;</div>
+              <div style="margin-top:16px;font-family:Georgia,'Times New Roman',Times,serif;font-size:36px;line-height:1.1;font-weight:700;letter-spacing:-0.5px;color:#FFFFFF;">DisNews/</div>
+              <div style="margin-top:10px;font-family:Georgia,'Times New Roman',Times,serif;font-size:14px;line-height:1.5;color:#CCFBF1;">No center required</div>
+            </td>
+          </tr>
+          <tr>
+            <td bgcolor="#14B8A6" style="background-color:#14B8A6;padding:0;font-size:0;line-height:0;height:6px;">&nbsp;</td>
+          </tr>
+          <!-- Body -->
+          <tr>
+            <td class="content-pad" style="padding:28px 32px;background-color:#FFFFFF;">
+              {content_block}
+            </td>
+          </tr>
+          <!-- Footer -->
+          <tr>
+            <td class="footer-pad" bgcolor="#0C1B33" style="background-color:#0C1B33;padding:22px 32px;text-align:left;border-top:4px solid #14B8A6;">
+              <div style="font-family:Arial,Helvetica,sans-serif;font-size:13px;line-height:1.6;font-weight:700;color:#FFFFFF;">No single point of control</div>
+              <div style="margin-top:6px;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.6;color:#CBD8DE;">Updated at {html_escape(updated_at)} UTC+8</div>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>"""
     
 
 def parse_recipients(mail_to: str) -> list[dict]:
