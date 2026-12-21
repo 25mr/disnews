@@ -1,0 +1,16 @@
+version: 2
+
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+
+    schedule:
+      interval: "weekly"
+      day: "sunday"
+      time: "05:28"
+      timezone: "America/Los_Angeles"
+
+    groups:
+      actions:
+        patterns:
+          - "*"
