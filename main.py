@@ -886,17 +886,17 @@ def build_email_html(subject_date: str, article: dict | None, translated_title: 
   <meta name="x-apple-disable-message-reformatting">
   <title>DisNews/ - {subject_date}</title>
   <style>
-    html, body { margin: 0 !important; padding: 0 !important; height: 100% !important; width: 100% !important; }
-    * { -ms-text-size-adjust: 100%; -webkit-text-size-adjust: 100%; }
-    table, td { mso-table-lspace: 0pt !important; mso-table-rspace: 0pt !important; border-collapse: collapse !important; }
-    img { -ms-interpolation-mode: bicubic; border: 0; height: auto; line-height: 100%; outline: none; text-decoration: none; }
-    a { text-decoration: none; }
-    @media only screen and (max-width: 640px) {
-      .email-container { width: 100% !important; max-width: 100% !important; }
-      .header-pad { padding: 28px 24px 24px 24px !important; }
-      .content-pad { padding: 24px !important; }
-      .footer-pad { padding: 20px 24px !important; }
-    }
+    html, body {{ margin: 0 !important; padding: 0 !important; height: 100% !important; width: 100% !important; }}
+    * {{ -ms-text-size-adjust: 100%; -webkit-text-size-adjust: 100%; }}
+    table, td {{ mso-table-lspace: 0pt !important; mso-table-rspace: 0pt !important; border-collapse: collapse !important; }}
+    img {{ -ms-interpolation-mode: bicubic; border: 0; height: auto; line-height: 100%; outline: none; text-decoration: none; }}
+    a {{ text-decoration: none; }}
+    @media only screen and (max-width: 640px) {{
+      .email-container {{ width: 100% !important; max-width: 100% !important; }}
+      .header-pad {{ padding: 28px 24px 24px 24px !important; }}
+      .content-pad {{ padding: 24px !important; }}
+      .footer-pad {{ padding: 20px 24px !important; }}
+    }}
   </style>
 </head>
 <body style="Margin:0;padding:0;background-color:#EEF2F3;-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%;">
