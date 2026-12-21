@@ -567,6 +567,7 @@ def call_openrouter(messages: list[dict], max_tokens: int = 4096) -> str:
         try:
             resp.raise_for_status()
             data = resp.json()
+            logger.info("OpenRouter served model: %s, provider: %s", data.get("model"), data.get("provider"))
             # OpenRouter 可能在 HTTP 200 的响应体中返回 error 字段
             if not data.get("choices") and data.get("error"):
                 raise RuntimeError(f"OpenRouter error in response body: {data['error']}")
