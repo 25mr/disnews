@@ -9,8 +9,9 @@ import time
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from html import escape as html_escape
+from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import requests
 from bs4 import BeautifulSoup, NavigableString, Tag
@@ -706,69 +707,204 @@ def translate_html_to_zh(html_fragment: str, chunk_target: int = CHUNK_TARGET) -
     return "\n".join(translated_chunks).strip()
 
 
-def style_email_fragment(fragment_html: str, text_color: str) -> str:
-    soup = BeautifulSoup(fragment_html, "lxml")
-    root = soup.body if soup.body else soup
+def _safe_url(value: str | None) -> str:
+    if not value:
+        return ""
+    candidate = str(value).strip()
+    if not candidate or any(ord(char) < 32 for char in candidate):
+        return ""
+    try:
+        parsed = urlsplit(candidate)
+    except ValueError:
+        return ""
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https", "mailto"}:
+        return ""
+    if scheme in {"http", "https"} and not parsed.netloc:
+        return ""
+    if scheme == "mailto" and not parsed.path:
+        return ""
+    return candidate
 
-    # 二次清洗图片，防止翻译后又带回尺寸信息
-    for img in root.find_all("img"):
-        sanitize_img_tag(img, BASE_URL)
 
-    for a in root.find_all("a"):
-        a["style"] = append_style(
-            a.get("style"),
-            "color:#2563EB;text-decoration:underline;word-break:break-word;",
-        )
+_FRAGMENT_STYLES = {
+    "p": "margin:0 0 12px;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.7;color:{color};",
+    "strong": "font-weight:700;",
+    "b": "font-weight:700;",
+    "em": "font-style:italic;",
+    "i": "font-style:italic;",
+    "ul": "margin:0 0 14px;padding-left:22px;color:{color};",
+    "ol": "margin:0 0 14px;padding-left:22px;color:{color};",
+    "li": "margin:0 0 6px;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.65;color:{color};",
+    "blockquote": "margin:14px 0;padding:10px 0 10px 15px;border-left:3px solid #A9B5A5;font-family:Georgia,serif;font-size:15px;line-height:1.65;color:#4B584C;",
+    "h2": "margin:18px 0 10px;font-family:Georgia,serif;font-size:19px;line-height:1.4;color:#182018;",
+    "h3": "margin:16px 0 9px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#263126;",
+    "code": "font-family:Courier New,monospace;font-size:12px;background:#F0F2EC;padding:1px 3px;",
+}
+_DROP_WITH_CONTENT = {"script", "style", "iframe", "object", "embed", "svg", "math", "form", "video", "audio"}
+_DROP_VOID = {"img", "input", "link", "meta", "source", "track", "canvas"}
 
-    # 给可能包含图片的容器加上防溢出
-    for tag in root.find_all(["figure", "figcaption", "div"]):
-        tag["style"] = append_style(
-            tag.get("style"),
-            "max-width:100% !important;overflow:hidden;",
-        )
 
-    for tag_name in ["p", "ul", "ol", "blockquote", "pre", "table", "figure", "figcaption"]:
-        for tag in root.find_all(tag_name):
-            if tag_name in {"ul", "ol"}:
-                extra = "margin:0 0 12px 20px;padding:0;"
-            elif tag_name == "blockquote":
-                extra = "margin:0 0 12px;padding:12px 16px;border-left:4px solid #CBD5E1;background:#F8FAFC;"
-            elif tag_name == "pre":
-                extra = "margin:0 0 12px;padding:12px;background:#F3F4F6;border-radius:8px;white-space:pre-wrap;word-break:break-word;overflow-x:auto;"
-            elif tag_name == "table":
-                extra = "width:100%;border-collapse:collapse;margin:0 0 12px;"
-            elif tag_name in {"figure", "figcaption"}:
-                extra = "margin:0 0 12px;max-width:100%;overflow:hidden;"
-            else:
-                extra = "margin:0 0 12px;"
+class _EmailFragmentParser(HTMLParser):
+    """Allowlist renderer: no executable markup, attributes or remote images survive."""
 
-            tag["style"] = append_style(
-                tag.get("style"),
-                f"font-size:14px !important;line-height:1.6 !important;color:{text_color};{extra}",
+    def __init__(self, color: str):
+        super().__init__(convert_charrefs=True)
+        self.color = color
+        self.parts: list[str] = []
+        self.open_tags: list[str] = []
+        self.drop_depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        if self.drop_depth:
+            if tag in _DROP_WITH_CONTENT:
+                self.drop_depth += 1
+            return
+        if tag in _DROP_WITH_CONTENT:
+            self.drop_depth = 1
+            return
+        if tag in _DROP_VOID:
+            return
+        if tag == "br":
+            self.parts.append("<br>")
+            return
+        if tag not in _FRAGMENT_STYLES and tag != "a":
+            return
+        if tag == "a":
+            href = _safe_url(dict(attrs).get("href"))
+            if not href:
+                return
+            self.parts.append(
+                '<a href="' + html_escape(href, quote=True) + '" '
+                'style="color:#175CD3;text-decoration:underline;word-break:break-word;overflow-wrap:anywhere;">'
             )
+        else:
+            style = _FRAGMENT_STYLES[tag].format(color=self.color)
+            self.parts.append(f'<{tag} style="{style}">')
+        self.open_tags.append(tag)
 
-    for tag in root.find_all(["h1", "h2", "h3", "h4", "h5", "h6"]):
-        tag["style"] = append_style(
-            tag.get("style"),
-            f"margin:0 0 12px;line-height:1.3 !important;color:{text_color};",
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)
+        if tag.lower() != "br":
+            self.handle_endtag(tag)
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if self.drop_depth:
+            if tag in _DROP_WITH_CONTENT:
+                self.drop_depth -= 1
+            return
+        if tag not in self.open_tags:
+            return
+        while self.open_tags:
+            open_tag = self.open_tags.pop()
+            self.parts.append(f"</{open_tag}>")
+            if open_tag == tag:
+                break
+
+    def handle_data(self, data: str) -> None:
+        if not self.drop_depth:
+            self.parts.append(html_escape(data, quote=False))
+
+    def rendered(self) -> str:
+        self.close()
+        while self.open_tags:
+            self.parts.append(f"</{self.open_tags.pop()}>")
+        return "".join(self.parts).strip()
+
+
+def style_email_fragment(body_html: str, color: str) -> str:
+    safe_color = color if re.fullmatch(r"#[0-9A-Fa-f]{6}", color or "") else "#273128"
+    parser = _EmailFragmentParser(safe_color)
+    parser.feed(body_html or "")
+    return parser.rendered()
+
+
+class _PlainTextParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self.drop_depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        if self.drop_depth:
+            if tag in _DROP_WITH_CONTENT:
+                self.drop_depth += 1
+            return
+        if tag in _DROP_WITH_CONTENT:
+            self.drop_depth = 1
+            return
+        if tag == "br":
+            self.parts.append("\n")
+        elif tag == "li":
+            self.parts.append("\n- ")
+        elif tag in {"p", "div", "section", "article", "h1", "h2", "h3", "blockquote"}:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if self.drop_depth:
+            if tag in _DROP_WITH_CONTENT:
+                self.drop_depth -= 1
+            return
+        if tag in {"p", "div", "section", "article", "h1", "h2", "h3", "blockquote", "li"}:
+            self.parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if not self.drop_depth:
+            self.parts.append(data)
+
+
+def text_from_html(value: str) -> str:
+    parser = _PlainTextParser()
+    parser.feed(value or "")
+    parser.close()
+    text = "".join(parser.parts)
+    text = re.sub(r"[ \t\r\f\v]+", " ", text)
+    text = re.sub(r" *\n *", "\n", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def build_section_html(label: str, title: str, url: str, published_date: str, body_html: str, color: str) -> str:
+    safe_label = html_escape(label or "")
+    safe_title = html_escape(title or "")
+    safe_date = html_escape(published_date or "Unknown")
+    safe_href = _safe_url(url)
+    if safe_href:
+        source = (
+            '<a href="' + html_escape(safe_href, quote=True) + '" '
+            'style="color:#175CD3;text-decoration:underline;word-break:break-word;overflow-wrap:anywhere;">'
+            + html_escape(url or "") + "</a>"
         )
+    else:
+        source = '<span style="color:#667085;">No valid source URL supplied</span>'
+    styled_body = style_email_fragment(body_html or "", color)
+    return f"""
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;margin:0 0 22px;">
+      <tr><td style="padding:0 0 9px;font-family:Courier New,monospace;font-size:10px;line-height:15px;font-weight:700;letter-spacing:1.2px;color:#3D4940;">{safe_label}</td></tr>
+      <tr><td style="background:#FFFFFF;border:1px solid #D8DDD5;padding:22px 20px;">
+        <div style="width:30px;height:3px;background:{DISNEWS_ACCENT};font-size:0;line-height:0;margin:0 0 17px;">&nbsp;</div>
+        <div style="font-family:Georgia,Times New Roman,serif;font-size:22px;line-height:30px;font-weight:700;color:#121813;word-break:break-word;overflow-wrap:anywhere;">{safe_title}</div>
+        <div style="padding:13px 0 15px;font-family:Courier New,monospace;font-size:10px;line-height:17px;color:#66736A;">PUBLISHED / {safe_date}</div>
+        <div style="padding:0 0 17px;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:19px;word-break:break-word;overflow-wrap:anywhere;">SOURCE / {source}</div>
+        <div style="border-top:1px solid #E5E9E2;padding-top:17px;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.7;color:#273128;word-break:break-word;overflow-wrap:anywhere;">{styled_body}</div>
+      </td></tr>
+    </table>
+    """.strip()
 
-    for tag in root.find_all(["td", "th"]):
-        tag["style"] = append_style(
-            tag.get("style"),
-            f"font-size:14px !important;line-height:1.6 !important;color:{text_color};padding:8px;border:1px solid #E5E7EB;",
-        )
 
-    return "".join(str(x) for x in root.contents).strip()
-
-
-def text_from_html(fragment_html: str) -> str:
-    soup = BeautifulSoup(fragment_html, "lxml")
-    text = soup.get_text("\n", strip=True)
-    text = re.sub(r"\n{3,}", "\n\n", text)
-    return text.strip()
-
-
+def build_no_article_section() -> str:
+    return f"""
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;margin:0 0 22px;">
+      <tr><td style="background:#FFFFFF;border:1px solid #D8DDD5;padding:30px 22px;text-align:center;">
+        <div style="font-family:Courier New,monospace;font-size:10px;line-height:15px;letter-spacing:1.5px;color:#66736A;">NO ARTICLES TODAY</div>
+        <div style="padding:12px 0 4px;font-family:Georgia,Times New Roman,serif;font-size:25px;line-height:33px;color:#121813;">The network is quiet.</div>
+        <div style="width:34px;height:3px;background:{DISNEWS_ACCENT};margin:16px auto 0;font-size:0;line-height:0;">&nbsp;</div>
+      </td></tr>
+    </table>
+    """.strip()
 
 
 DISNEWS_BRAND = "DisNews"
