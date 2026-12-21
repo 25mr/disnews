@@ -17,8 +17,10 @@ from bs4 import BeautifulSoup, NavigableString, Tag
 
 BASE_URL = "https://disroot.org"
 BLOG_URL = "https://disroot.org/blog"
-DEEPSEEK_API_URL = "https://api.deepseek.com/chat/completions"
-DEEPSEEK_MODEL = "deepseek-v4-flash"
+OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions"
+OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "openrouter/free").strip()   # 可通过环境变量 OPENROUTER_MODEL 覆盖
+OPENROUTER_HTTP_REFERER = os.getenv("OPENROUTER_HTTP_REFERER", "https://disroot.org").strip()
+OPENROUTER_APP_TITLE = os.getenv("OPENROUTER_APP_TITLE", "disroot").strip()
 MAILEROO_API_URL = "https://smtp.maileroo.com/api/v2/emails"
 
 DIRECT_TRANSLATE_LIMIT = 6000
@@ -27,7 +29,7 @@ TRANSLATION_RETRIES = 5
 CHUNK_PAUSE_SECONDS = 15
 
 TITLE_MAX_TOKENS = 512
-BODY_MAX_TOKENS = 8192
+BODY_MAX_TOKENS = 16000
 
 # 用于判断翻译是否明显被截断
 TRANSLATION_MIN_RATIO = 0.45
@@ -497,74 +499,90 @@ def unmask_preserved_tokens(text: str, mapping: list[tuple[str, str]]) -> str:
     return restored
 
 
-def build_deepseek_headers() -> dict:
-    api_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
+def build_openrouter_headers() -> dict:
+    api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
     if not api_key:
-        raise RuntimeError("DEEPSEEK_API_KEY is missing")
-    return {
+        raise RuntimeError("OPENROUTER_API_KEY is missing")
+    headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
+    # 可选头部，用于 OpenRouter 应用归属统计
+    if OPENROUTER_HTTP_REFERER:
+        headers["HTTP-Referer"] = OPENROUTER_HTTP_REFERER
+    if OPENROUTER_APP_TITLE:
+        headers["X-OpenRouter-Title"] = OPENROUTER_APP_TITLE
+    return headers
 
 
-def call_deepseek(messages: list[dict], max_tokens: int = 4096) -> str:
-    headers = build_deepseek_headers()
+def call_openrouter(messages: list[dict], max_tokens: int = 4096) -> str:
+    headers = build_openrouter_headers()
     payload = {
-        "model": DEEPSEEK_MODEL,
+        "model": OPENROUTER_MODEL,
         "messages": messages,
         "temperature": 1.3,
         "max_tokens": max_tokens,
         "stream": False,
     }
-
     last_error = None
     for attempt in range(1, TRANSLATION_RETRIES + 1):
         try:
-            resp = requests.post(DEEPSEEK_API_URL, headers=headers, json=payload, timeout=120)
+            resp = requests.post(OPENROUTER_API_URL, headers=headers, json=payload, timeout=120)
         except requests.RequestException as exc:
             last_error = exc
             if attempt >= TRANSLATION_RETRIES:
                 raise
             wait = backoff_seconds(attempt)
-            logger.warning("DeepSeek request error (attempt %s/%s), retry in %.1fs: %s", attempt, TRANSLATION_RETRIES, wait, exc)
+            logger.warning("OpenRouter request error (attempt %s/%s), retry in %.1fs: %s", attempt, TRANSLATION_RETRIES, wait, exc)
             time.sleep(wait)
             continue
 
-        if resp.status_code in (400, 401, 403):
-            raise NonRetryableTranslationError(f"DeepSeek non-retryable error {resp.status_code}: {resp.text[:500]}")
+        # 400 参数错误 / 401 密钥无效 / 402 余额或额度不足 / 403 权限或内容审核拦截：不可重试
+        if resp.status_code in (400, 401, 402, 403):
+            raise NonRetryableTranslationError(
+                f"OpenRouter non-retryable error {resp.status_code}: {resp.text[:500]}"
+            )
 
+        # 429 限流：优先遵守 Retry-After
         if resp.status_code == 429:
+            last_error = RuntimeError(f"HTTP 429: {resp.text[:500]}")
+            if attempt >= TRANSLATION_RETRIES:
+                raise last_error
             retry_after = parse_retry_after(resp.headers.get("Retry-After"))
             wait = retry_after if retry_after is not None else backoff_seconds(attempt)
-            logger.warning("DeepSeek rate limited (attempt %s/%s), retry in %.1fs", attempt, TRANSLATION_RETRIES, wait)
+            logger.warning("OpenRouter rate limited (attempt %s/%s), retry in %.1fs", attempt, TRANSLATION_RETRIES, wait)
             time.sleep(wait)
             continue
 
+        # 5xx（含 502 模型临时不可用、503 无可用 provider）、408、409：可重试
         if resp.status_code >= 500 or resp.status_code in (408, 409):
             last_error = RuntimeError(f"HTTP {resp.status_code}: {resp.text[:500]}")
             if attempt >= TRANSLATION_RETRIES:
                 raise last_error
             wait = backoff_seconds(attempt)
-            logger.warning("DeepSeek retryable HTTP error (attempt %s/%s), retry in %.1fs: %s", attempt, TRANSLATION_RETRIES, wait, resp.status_code)
+            logger.warning("OpenRouter retryable HTTP error (attempt %s/%s), retry in %.1fs: %s", attempt, TRANSLATION_RETRIES, wait, resp.status_code)
             time.sleep(wait)
             continue
 
         try:
             resp.raise_for_status()
             data = resp.json()
+            # OpenRouter 可能在 HTTP 200 的响应体中返回 error 字段
+            if not data.get("choices") and data.get("error"):
+                raise RuntimeError(f"OpenRouter error in response body: {data['error']}")
             content = data["choices"][0]["message"]["content"]
             if not content:
-                raise RuntimeError("Empty DeepSeek response content")
+                raise RuntimeError("Empty OpenRouter response content")
             return content.strip()
         except Exception as exc:
             last_error = exc
             if attempt >= TRANSLATION_RETRIES:
                 raise
             wait = backoff_seconds(attempt)
-            logger.warning("DeepSeek response parse error (attempt %s/%s), retry in %.1fs: %s", attempt, TRANSLATION_RETRIES, wait, exc)
+            logger.warning("OpenRouter response parse error (attempt %s/%s), retry in %.1fs: %s", attempt, TRANSLATION_RETRIES, wait, exc)
             time.sleep(wait)
 
-    raise RuntimeError(f"DeepSeek translation failed: {last_error}")
+    raise RuntimeError(f"OpenRouter translation failed: {last_error}")
 
 
 def translate_title_to_zh(title: str) -> str:
@@ -581,7 +599,7 @@ def translate_title_to_zh(title: str) -> str:
         f"{masked_title}"
     )
 
-    result = call_deepseek(
+    result = call_openrouter(
         [
             {"role": "system", "content": "你是专业翻译器，只输出准确的简体中文译文。"},
             {"role": "user", "content": prompt},
@@ -631,7 +649,7 @@ def translate_html_fragment_once(fragment_html: str) -> str:
         f"{fragment_html}"
     )
 
-    result = call_deepseek(
+    result = openrouter(
         [
             {"role": "system", "content": "你是专业 HTML 翻译器，只输出翻译后的 HTML 片段。"},
             {"role": "user", "content": prompt},
