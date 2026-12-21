@@ -520,7 +520,6 @@ def call_openrouter(messages: list[dict], max_tokens: int = 4096) -> str:
     payload = {
         "model": OPENROUTER_MODEL,
         "messages": messages,
-        "temperature": 1.3,
         "max_tokens": max_tokens,
         "stream": False,
     }
@@ -649,7 +648,7 @@ def translate_html_fragment_once(fragment_html: str) -> str:
         f"{fragment_html}"
     )
 
-    result = openrouter(
+    result = call_openrouter(
         [
             {"role": "system", "content": "你是专业 HTML 翻译器，只输出翻译后的 HTML 片段。"},
             {"role": "user", "content": prompt},
