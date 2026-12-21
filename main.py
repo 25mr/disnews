@@ -908,26 +908,24 @@ def build_no_article_section() -> str:
 
 
 DISNEWS_BRAND = "DisNews"
-DISNEWS_NODE = "Independent node / UTC+8"
 DISNEWS_ACCENT = "#D7FF72"
 
 
 def build_email_header(subject_date: str) -> str:
     safe_date = html_escape(subject_date or "")
     safe_brand = html_escape(DISNEWS_BRAND)
-    safe_node = html_escape(DISNEWS_NODE)
     return f"""
     <tr><td style="background-color:#101512;">
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;">
         <tr>
-          <td style="padding:13px 24px;border-bottom:1px solid #303A33;font-family:Courier New,monospace;font-size:10px;line-height:16px;letter-spacing:1.5px;color:{DISNEWS_ACCENT};">OPEN DISPATCH / FREE TO FORK</td>
+          <td style="padding:13px 24px;border-bottom:1px solid #303A33;font-family:Courier New,monospace;font-size:10px;line-height:16px;letter-spacing:1.5px;color:{DISNEWS_ACCENT};">OPEN DISPATCH</td>
           <td align="right" style="padding:13px 24px;border-bottom:1px solid #303A33;font-family:Courier New,monospace;font-size:10px;line-height:16px;color:#AAB5AC;">{safe_date}</td>
         </tr>
       </table>
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;">
         <tr>
           <td style="padding:26px 24px 20px;font-family:Arial,Helvetica,sans-serif;font-size:35px;line-height:38px;font-weight:800;letter-spacing:-1.8px;color:#FFFFFF;">{safe_brand}<span style="color:{DISNEWS_ACCENT};">/</span></td>
-          <td align="right" style="padding:26px 24px 20px;font-family:Courier New,monospace;font-size:9px;line-height:15px;letter-spacing:1px;color:{DISNEWS_ACCENT};">MANY NODES<br>ONE PROTOCOL</td>
+          <td align="right" style="padding:26px 24px 20px;font-family:Courier New,monospace;font-size:9px;line-height:15px;letter-spacing:1px;color:{DISNEWS_ACCENT};">MANY NODES</td>
         </tr>
       </table>
       <div style="padding:0 24px 24px;font-family:Georgia,Times New Roman,serif;font-size:21px;line-height:29px;color:#F1F4ED;">Free to read. Private by default.<br><span style="color:{DISNEWS_ACCENT};">No center required.</span></div>
@@ -940,16 +938,14 @@ def build_email_header(subject_date: str) -> str:
 def build_email_footer(updated_at: str) -> str:
     safe_date = html_escape(updated_at or "")
     safe_brand = html_escape(DISNEWS_BRAND)
-    safe_node = html_escape(DISNEWS_NODE)
     unsubscribe = ""
     return f"""
     <tr><td style="background-color:#101512;border-top:4px solid {DISNEWS_ACCENT};">
       <div style="padding:23px 24px 20px;font-family:Arial,Helvetica,sans-serif;font-size:20px;line-height:26px;font-weight:800;color:#FFFFFF;">{safe_brand}<span style="color:{DISNEWS_ACCENT};">/</span></div>
-      <div style="padding:0 24px 23px;font-family:Georgia,Times New Roman,serif;font-size:20px;line-height:28px;color:#E5EAE3;">One node. Many possible homes.<br><span style="color:{DISNEWS_ACCENT};">No single point of control.</span></div>
+      <div style="padding:0 24px 23px;font-family:Georgia,Times New Roman,serif;font-size:20px;line-height:28px;color:#E5EAE3;"><span style="color:{DISNEWS_ACCENT};">No single point of control.</span></div>
 
-      <div style="margin:20px 24px 0;border:1px solid #3B473E;padding:15px 16px;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:19px;color:#D2D9D3;"><span style="font-family:Courier New,monospace;color:{DISNEWS_ACCENT};">[0] PRIVATE BY CONSTRUCTION</span><br>No tracking pixels. Nothing loads until you choose a link.</div>
+
       <div style="margin:0 24px;border-top:1px solid #303A33;padding:16px 0 6px;font-family:Courier New,monospace;font-size:9px;line-height:16px;color:#89958C;">{safe_node}<br>UPDATED / {safe_date} UTC+8</div>
-      <div style="padding:8px 24px 23px;font-family:Arial,Helvetica,sans-serif;font-size:11px;line-height:18px;color:#AAB5AC;">Also available as plain text{unsubscribe}</div>
     </td></tr>
     """.strip()
 
@@ -1008,10 +1004,8 @@ def build_email_plain(subject_date: str, article: dict | None, translated_title:
                 text_from_html(translated_body_html),
             ])
 
-    lines.extend(["", "[0] PRIVATE BY CONSTRUCTION",
-                  "No remote images, web fonts, scripts or tracking pixels.",
-                  "Nothing loads until you choose a link."])
-    lines.extend(["", DISNEWS_NODE, f"UPDATED / {updated_at} UTC+8"])
+
+    lines.extend(["", f"UPDATED / {updated_at} UTC+8"])
 
     return "\n".join(lines).strip() + "\n"
     
