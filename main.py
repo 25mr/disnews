@@ -521,6 +521,7 @@ def call_openrouter(messages: list[dict], max_tokens: int = 4096) -> str:
         "model": OPENROUTER_MODEL,
         "messages": messages,
         "max_tokens": max_tokens,
+        "temperature": 1.0,
         "reasoning": {"enabled": False},
         "stream": False,
     }
